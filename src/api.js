@@ -72,3 +72,29 @@ export async function getHistorial(token) {
   if (!res.ok) throw await toError(res);
   return res.json();
 }
+
+export async function getPuestos(token) {
+  const res = await fetch(`${API_URL}/api/puestos`, { headers: authHeaders(token) });
+  if (!res.ok) throw await toError(res);
+  return res.json(); // [{ id, nombre, tarifa_semanal }]
+}
+
+export async function crearPuesto(token, datos) {
+  const res = await fetch(`${API_URL}/api/puestos`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify(datos), // { nombre, tarifaSemanal }
+  });
+  if (!res.ok) throw await toError(res);
+  return res.json();
+}
+
+export async function editarPuesto(token, id, datos) {
+  const res = await fetch(`${API_URL}/api/puestos/${id}`, {
+    method: "PUT",
+    headers: authHeaders(token),
+    body: JSON.stringify(datos), // { nombre?, tarifaSemanal? }
+  });
+  if (!res.ok) throw await toError(res);
+  return res.json();
+}

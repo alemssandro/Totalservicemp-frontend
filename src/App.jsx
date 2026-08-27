@@ -2,9 +2,14 @@ import React, { useState, useEffect } from "react";
 import {
   LayoutDashboard, Users, UserPlus, Calculator, FileBarChart,
   LogOut, Search, Pencil, Trash2, X, Check, ShieldCheck,
-  ChevronRight, AlertTriangle, Lock, Loader2, RotateCcw, CalendarX
+  ChevronRight, AlertTriangle, Lock, Loader2, RotateCcw, CalendarX,
+  Briefcase, Plus, FileDown, Sparkles
 } from "lucide-react";
-import { login, getTrabajadores, crearTrabajador, editarTrabajador, eliminarTrabajador, getReporte, getHistorial } from "./api";
+import {
+  login, getTrabajadores, crearTrabajador, editarTrabajador, eliminarTrabajador,
+  getReporte, getHistorial, getPuestos, crearPuesto, editarPuesto,
+} from "./api";
+import { exportarPlanillaExcel } from "./exportExcel";
 
 /* ---------------------------------------------------------
    TOKENS
@@ -22,20 +27,26 @@ const GRAY = "#7A7466";
 const GREEN = "#2F6B3A";
 const RED = "#B3401F";
 
-// Nota: estas tarifas se usan solo para mostrar una vista previa del pago
+// Nota: los puestos y sus tarifas ya NO están fijos en el código — se cargan
+// desde el backend (tabla "puestos") y el usuario puede crear puestos nuevos
+// o editar la tarifa de los existentes desde la pantalla "Puestos".
+// Estas funciones se usan solo para mostrar una vista previa del pago
 // mientras se llena un formulario (antes de guardar). El monto real y
 // autoritativo siempre viene calculado desde el backend (campo "pago").
-const PUESTOS = {
-  Operario: 900,
-  Oficial: 750,
-  Supervisor: 1000,
-  Ayudante: 550,
-};
-
 const DIAS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 
-function calcPago(trabajador) {
-  const semanal = PUESTOS[trabajador.puesto] ?? 0;
+function tarifaDe(puestos, nombrePuesto) {
+  const p = puestos.find((p) => p.nombre === nombrePuesto);
+  return p ? p.tarifa_semanal : 0;
+}
+
+// Si el trabajador tiene un monto especial (montoManual) ese manda siempre,
+// sin importar los días marcados — igual que hace el backend.
+function calcPago(trabajador, puestos) {
+  if (trabajador.montoManual !== undefined && trabajador.montoManual !== null && trabajador.montoManual !== "") {
+    return +Number(trabajador.montoManual).toFixed(2);
+  }
+  const semanal = tarifaDe(puestos, trabajador.puesto);
   const diario = semanal / 6;
   const diasTrabajados = trabajador.dias.filter(Boolean).length;
   return +(diario * diasTrabajados).toFixed(2);
@@ -163,6 +174,7 @@ function Shell({ view, setView, onLogout, usuario, children }) {
     { id: "dashboard", label: "Resumen", icon: LayoutDashboard },
     { id: "registro", label: "Registrar trabajador", icon: UserPlus },
     { id: "listado", label: "Trabajadores", icon: Users },
+    { id: "puestos", label: "Puestos de trabajo", icon: Briefcase },
     { id: "planilla", label: "Cálculo de planilla", icon: Calculator },
     { id: "reporte", label: "Reporte semanal", icon: FileBarChart },
   ];
@@ -277,12 +289,12 @@ function PageHeader({ eyebrow, title, subtitle }) {
 /* ---------------------------------------------------------
    DASHBOARD
 --------------------------------------------------------- */
-function Dashboard({ workers, setView }) {
+function Dashboard({ workers, puestos, setView }) {
   const total = workers.length;
   const totalPago = workers.reduce((s, w) => s + w.pago, 0);
-  const porPuesto = Object.keys(PUESTOS).map((p) => ({
-    puesto: p,
-    cantidad: workers.filter((w) => w.puesto === p).length,
+  const porPuesto = puestos.map((p) => ({
+    puesto: p.nombre,
+    cantidad: workers.filter((w) => w.puesto === p.nombre).length,
   }));
   const conAusencias = workers.filter((w) => w.dias.filter(Boolean).length < 6).length;
 
@@ -351,11 +363,13 @@ function Dashboard({ workers, setView }) {
 /* ---------------------------------------------------------
    REGISTRO
 --------------------------------------------------------- */
-function Registro({ onSave }) {
-  const empty = { dni: "", nombre: "", hijos: 0, puesto: "Operario", entrada: "07:00", salida: "16:00", dias: [true, true, true, true, true, true] };
+function Registro({ onSave, puestos, onCrearPuesto }) {
+  const primerPuesto = puestos[0]?.nombre || "";
+  const empty = { dni: "", nombre: "", hijos: 0, puesto: primerPuesto, entrada: "07:00", salida: "16:00", dias: [true, true, true, true, true, true], usarMontoManual: false, montoManual: "" };
   const [form, setForm] = useState(empty);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  const [nuevoPuestoOpen, setNuevoPuestoOpen] = useState(false);
 
   const toggleDia = (i) => {
     const dias = [...form.dias];
@@ -367,9 +381,17 @@ function Registro({ onSave }) {
     e.preventDefault();
     if (!form.dni || form.dni.length !== 8) return setError("El DNI debe tener 8 dígitos.");
     if (!form.nombre.trim()) return setError("Ingresa el nombre completo.");
+    if (!form.puesto) return setError("Selecciona o crea un puesto de trabajo.");
+    if (form.usarMontoManual && (form.montoManual === "" || Number(form.montoManual) < 0)) {
+      return setError("Ingresa un monto especial válido.");
+    }
     setError("");
-    onSave({ ...form, hijos: Number(form.hijos) });
-    setForm(empty);
+    onSave({
+      ...form,
+      hijos: Number(form.hijos),
+      montoManual: form.usarMontoManual ? Number(form.montoManual) : null,
+    });
+    setForm({ ...empty, puesto: form.puesto });
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
   };
@@ -411,9 +433,13 @@ function Registro({ onSave }) {
 
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
           <Field label="Puesto de trabajo">
-            <select value={form.puesto} onChange={(e) => setForm({ ...form, puesto: e.target.value })} style={inputStyle}>
-              {Object.keys(PUESTOS).map((p) => <option key={p}>{p}</option>)}
-            </select>
+            {puestos.length === 0 ? (
+              <p className="text-xs" style={{ color: GRAY }}>Aún no hay puestos. Crea el primero abajo.</p>
+            ) : (
+              <select value={form.puesto} onChange={(e) => setForm({ ...form, puesto: e.target.value })} style={inputStyle}>
+                {puestos.map((p) => <option key={p.id}>{p.nombre}</option>)}
+              </select>
+            )}
           </Field>
           <Field label="Hora de entrada">
             <input type="time" value={form.entrada} onChange={(e) => setForm({ ...form, entrada: e.target.value })} style={inputStyle} />
@@ -421,6 +447,25 @@ function Registro({ onSave }) {
           <Field label="Hora de salida">
             <input type="time" value={form.salida} onChange={(e) => setForm({ ...form, salida: e.target.value })} style={inputStyle} />
           </Field>
+        </div>
+
+        <div className="mt-3">
+          {!nuevoPuestoOpen ? (
+            <button
+              type="button"
+              onClick={() => setNuevoPuestoOpen(true)}
+              className="text-xs font-bold flex items-center gap-1.5"
+              style={{ color: YELLOW_DARK }}
+            >
+              <Plus size={14} /> Escribir un puesto nuevo (ej. Pintor, Electricista...)
+            </button>
+          ) : (
+            <NuevoPuestoInline
+              onCancel={() => setNuevoPuestoOpen(false)}
+              onCreado={(p) => { setForm((f) => ({ ...f, puesto: p.nombre })); setNuevoPuestoOpen(false); }}
+              onCrearPuesto={onCrearPuesto}
+            />
+          )}
         </div>
 
         <div className="mt-5">
@@ -444,12 +489,16 @@ function Registro({ onSave }) {
           </div>
         </div>
 
-        <div className="mt-5 rounded-sm px-4 py-3 flex items-center justify-between" style={{ background: "#FFF6DC" }}>
+        <MontoManualField form={form} setForm={setForm} />
+
+        <div className="mt-5 rounded-sm px-4 py-3 flex items-center justify-between flex-wrap gap-2" style={{ background: "#FFF6DC" }}>
           <span className="text-xs font-semibold" style={{ color: INK_SOFT }}>
-            Tarifa semanal de {form.puesto} (6 días): <b>{soles(PUESTOS[form.puesto])}</b>
+            {form.usarMontoManual
+              ? "Se usará el monto especial que ingresaste, sin importar los días marcados."
+              : <>Tarifa semanal de {form.puesto || "—"} (6 días): <b>{soles(tarifaDe(puestos, form.puesto))}</b></>}
           </span>
           <span className="text-xs font-bold" style={{ color: YELLOW_DARK }}>
-            Pago estimado: {soles(calcPago(form))}
+            Pago estimado: {soles(calcPago(form, puestos))}
           </span>
         </div>
 
@@ -477,6 +526,94 @@ function Registro({ onSave }) {
   );
 }
 
+// Campo reutilizable: activar/desactivar un monto especial que reemplaza
+// el cálculo automático por puesto + días (para casos particulares).
+function MontoManualField({ form, setForm }) {
+  return (
+    <div className="mt-5 rounded-sm border-2 p-3.5" style={{ borderColor: LINE }}>
+      <label className="flex items-center gap-2.5 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          checked={form.usarMontoManual}
+          onChange={(e) => setForm({ ...form, usarMontoManual: e.target.checked })}
+        />
+        <span className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5" style={{ color: INK_SOFT }}>
+          <Sparkles size={13} style={{ color: YELLOW_DARK }} /> Poner un monto especial (en vez del cálculo automático)
+        </span>
+      </label>
+      {form.usarMontoManual && (
+        <div className="mt-3 max-w-xs">
+          <input
+            type="number" min="0" step="0.01"
+            value={form.montoManual}
+            onChange={(e) => setForm({ ...form, montoManual: e.target.value })}
+            placeholder="Monto semanal (S/)"
+            style={inputStyle}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Formulario compacto para crear un puesto de trabajo nuevo al vuelo,
+// sin salir de la pantalla de registro.
+function NuevoPuestoInline({ onCancel, onCreado, onCrearPuesto }) {
+  const [nombre, setNombre] = useState("");
+  const [tarifa, setTarifa] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const crear = async () => {
+    if (!nombre.trim()) return setError("Escribe el nombre del puesto.");
+    if (!tarifa || Number(tarifa) <= 0) return setError("Ingresa una tarifa semanal válida.");
+    setError("");
+    setLoading(true);
+    try {
+      const puesto = await onCrearPuesto({ nombre: nombre.trim(), tarifaSemanal: Number(tarifa) });
+      onCreado(puesto);
+    } catch (err) {
+      setError(err.message || "No se pudo crear el puesto.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="rounded-sm border-2 p-3.5" style={{ borderColor: LINE, background: "#FAF8F4" }}>
+      <div className="flex items-center justify-between mb-2.5">
+        <p className="text-xs font-bold uppercase tracking-wide" style={{ color: INK_SOFT }}>Nuevo puesto de trabajo</p>
+        <button type="button" onClick={onCancel}><X size={15} style={{ color: GRAY }} /></button>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <input
+          value={nombre}
+          onChange={(e) => setNombre(e.target.value)}
+          placeholder="Ej. Pintor"
+          style={inputStyle}
+        />
+        <input
+          type="number" min="0" step="0.01"
+          value={tarifa}
+          onChange={(e) => setTarifa(e.target.value)}
+          placeholder="Tarifa semanal (S/)"
+          style={inputStyle}
+        />
+      </div>
+      {error && <p className="mt-2 text-xs font-semibold" style={{ color: RED }}>{error}</p>}
+      <button
+        type="button"
+        onClick={crear}
+        disabled={loading}
+        className="mt-3 px-4 py-2 rounded-sm font-bold text-xs flex items-center gap-1.5 disabled:opacity-60"
+        style={{ background: INK, color: "#fff" }}
+      >
+        {loading ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Crear y usar este puesto
+      </button>
+    </div>
+  );
+}
+
 function Field({ label, children }) {
   return (
     <label className="block">
@@ -500,7 +637,7 @@ const inputStyle = {
 /* ---------------------------------------------------------
    LISTADO
 --------------------------------------------------------- */
-function Listado({ workers, onDelete, onEdit }) {
+function Listado({ workers, puestos, onDelete, onEdit, onCrearPuesto }) {
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState(null);
   const [markingAbsence, setMarkingAbsence] = useState(null);
@@ -546,7 +683,12 @@ function Listado({ workers, onDelete, onEdit }) {
                 </td>
                 <td className="px-4 py-3 text-xs" style={{ color: GRAY }}>{w.entrada} – {w.salida}</td>
                 <td className="px-4 py-3 text-xs" style={{ color: GRAY }}>{w.dias.filter(Boolean).length}/6</td>
-                <td className="px-4 py-3 font-bold" style={{ color: INK }}>{soles(w.pago)}</td>
+                <td className="px-4 py-3 font-bold" style={{ color: INK }}>
+                  {soles(w.pago)}
+                  {w.montoManual !== null && w.montoManual !== undefined && (
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold align-middle" style={{ background: "#FFF6DC", color: YELLOW_DARK }} title="Monto especial, no calculado por puesto">especial</span>
+                  )}
+                </td>
                 <td className="px-4 py-3">
                   <div className="flex gap-2">
                     <button onClick={() => setMarkingAbsence(w)} title="Registrar inasistencia" className="p-1.5 rounded-sm" style={{ background: PAPER }}><CalendarX size={13} style={{ color: YELLOW_DARK }} /></button>
@@ -566,6 +708,8 @@ function Listado({ workers, onDelete, onEdit }) {
       {editing && (
         <EditModal
           worker={editing}
+          puestos={puestos}
+          onCrearPuesto={onCrearPuesto}
           onClose={() => setEditing(null)}
           onSave={(w) => { onEdit(w); setEditing(null); }}
         />
@@ -574,6 +718,7 @@ function Listado({ workers, onDelete, onEdit }) {
       {markingAbsence && (
         <AbsenceModal
           worker={markingAbsence}
+          puestos={puestos}
           onClose={() => setMarkingAbsence(null)}
           onSave={(w) => { onEdit(w); setMarkingAbsence(null); }}
         />
@@ -582,15 +727,16 @@ function Listado({ workers, onDelete, onEdit }) {
   );
 }
 
-function AbsenceModal({ worker, onClose, onSave }) {
+function AbsenceModal({ worker, puestos, onClose, onSave }) {
   const [dias, setDias] = useState(worker.dias);
   const toggleDia = (i) => {
     const next = [...dias];
     next[i] = !next[i];
     setDias(next);
   };
+  const tieneMontoManual = worker.montoManual !== null && worker.montoManual !== undefined;
   const pagoOriginal = worker.pago; // valor autoritativo ya calculado por el servidor
-  const pagoNuevo = calcPago({ ...worker, dias }); // vista previa local antes de guardar
+  const pagoNuevo = calcPago({ ...worker, dias }, puestos); // vista previa local antes de guardar
   const diferencia = pagoNuevo - pagoOriginal;
 
   return (
@@ -606,6 +752,12 @@ function AbsenceModal({ worker, onClose, onSave }) {
             <button onClick={onClose}><X size={18} style={{ color: GRAY }} /></button>
           </div>
           <p className="text-xs mb-4" style={{ color: GRAY }}>{worker.nombre} · {worker.puesto}</p>
+
+          {tieneMontoManual && (
+            <p className="text-xs font-semibold mb-4 rounded-sm px-3 py-2" style={{ background: "#FFF6DC", color: YELLOW_DARK }}>
+              Este trabajador tiene un monto especial fijo — marcar inasistencias no cambiará su pago.
+            </p>
+          )}
 
           <p className="text-xs font-bold uppercase tracking-wide mb-2" style={{ color: INK_SOFT }}>Destilda el día en que faltó</p>
           <div className="flex gap-1.5 mb-5">
@@ -651,17 +803,36 @@ function AbsenceModal({ worker, onClose, onSave }) {
   );
 }
 
-function EditModal({ worker, onClose, onSave }) {
-  const [form, setForm] = useState(worker);
+function EditModal({ worker, puestos, onCrearPuesto, onClose, onSave }) {
+  const tieneMontoInicial = worker.montoManual !== null && worker.montoManual !== undefined;
+  const [form, setForm] = useState({
+    ...worker,
+    usarMontoManual: tieneMontoInicial,
+    montoManual: tieneMontoInicial ? worker.montoManual : "",
+  });
+  const [nuevoPuestoOpen, setNuevoPuestoOpen] = useState(false);
+  const [error, setError] = useState("");
+
   const toggleDia = (i) => {
     const dias = [...form.dias];
     dias[i] = !dias[i];
     setForm({ ...form, dias });
   };
 
+  const guardar = () => {
+    if (form.usarMontoManual && (form.montoManual === "" || Number(form.montoManual) < 0)) {
+      return setError("Ingresa un monto especial válido.");
+    }
+    setError("");
+    onSave({
+      ...form,
+      montoManual: form.usarMontoManual ? Number(form.montoManual) : null,
+    });
+  };
+
   return (
     <div className="fixed inset-0 flex items-center justify-center p-4" style={{ background: "rgba(23,21,18,0.55)" }}>
-      <div className="w-full max-w-md rounded-md overflow-hidden" style={{ background: "#fff" }}>
+      <div className="w-full max-w-md rounded-md overflow-hidden max-h-[90vh] overflow-y-auto" style={{ background: "#fff" }}>
         <HazardStrip />
         <div className="p-6">
           <div className="flex items-center justify-between mb-4">
@@ -676,12 +847,31 @@ function EditModal({ worker, onClose, onSave }) {
           <div className="mt-3 grid grid-cols-2 gap-3">
             <Field label="Puesto">
               <select value={form.puesto} onChange={(e) => setForm({ ...form, puesto: e.target.value })} style={inputStyle}>
-                {Object.keys(PUESTOS).map((p) => <option key={p}>{p}</option>)}
+                {puestos.map((p) => <option key={p.id}>{p.nombre}</option>)}
               </select>
             </Field>
             <Field label="Hijos">
               <input type="number" min="0" value={form.hijos} onChange={(e) => setForm({ ...form, hijos: Number(e.target.value) })} style={inputStyle} />
             </Field>
+          </div>
+
+          <div className="mt-3">
+            {!nuevoPuestoOpen ? (
+              <button
+                type="button"
+                onClick={() => setNuevoPuestoOpen(true)}
+                className="text-xs font-bold flex items-center gap-1.5"
+                style={{ color: YELLOW_DARK }}
+              >
+                <Plus size={14} /> Escribir un puesto nuevo
+              </button>
+            ) : (
+              <NuevoPuestoInline
+                onCancel={() => setNuevoPuestoOpen(false)}
+                onCreado={(p) => { setForm((f) => ({ ...f, puesto: p.nombre })); setNuevoPuestoOpen(false); }}
+                onCrearPuesto={onCrearPuesto}
+              />
+            )}
           </div>
 
           <div className="mt-3 grid grid-cols-2 gap-3">
@@ -709,13 +899,21 @@ function EditModal({ worker, onClose, onSave }) {
             </div>
           </div>
 
+          <MontoManualField form={form} setForm={setForm} />
+
+          {error && (
+            <p className="mt-3 text-xs font-semibold flex items-center gap-1.5" style={{ color: RED }}>
+              <AlertTriangle size={14} /> {error}
+            </p>
+          )}
+
           <div className="mt-4 flex items-center justify-between text-sm">
             <span style={{ color: GRAY }}>Pago recalculado</span>
-            <span className="font-black" style={{ color: INK }}>{soles(calcPago(form))}</span>
+            <span className="font-black" style={{ color: INK }}>{soles(calcPago(form, puestos))}</span>
           </div>
 
           <button
-            onClick={() => onSave(form)}
+            onClick={guardar}
             className="mt-5 w-full py-2.5 rounded-sm font-bold text-sm"
             style={{ background: INK, color: "#fff" }}
           >
@@ -762,6 +960,108 @@ function Planilla({ workers }) {
 }
 
 /* ---------------------------------------------------------
+   PUESTOS DE TRABAJO (gestión: crear y editar tarifa)
+--------------------------------------------------------- */
+function Puestos({ puestos, onCrearPuesto, onEditarPuesto }) {
+  const [creando, setCreando] = useState(false);
+  const [editandoId, setEditandoId] = useState(null);
+  const [nombreEdit, setNombreEdit] = useState("");
+  const [tarifaEdit, setTarifaEdit] = useState("");
+  const [error, setError] = useState("");
+  const [guardando, setGuardando] = useState(false);
+
+  const empezarEdicion = (p) => {
+    setEditandoId(p.id);
+    setNombreEdit(p.nombre);
+    setTarifaEdit(String(p.tarifa_semanal));
+    setError("");
+  };
+
+  const guardarEdicion = async (id) => {
+    if (!nombreEdit.trim()) return setError("El nombre no puede estar vacío.");
+    if (!tarifaEdit || Number(tarifaEdit) <= 0) return setError("La tarifa debe ser mayor a 0.");
+    setGuardando(true);
+    setError("");
+    try {
+      await onEditarPuesto(id, { nombre: nombreEdit.trim(), tarifaSemanal: Number(tarifaEdit) });
+      setEditandoId(null);
+    } catch (err) {
+      setError(err.message || "No se pudo guardar el cambio.");
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Configuración"
+        title="Puestos de trabajo"
+        subtitle="Crea puestos nuevos (ej. Pintor, Electricista) y edita la tarifa semanal de cualquiera. El cambio afecta a todos los trabajadores con ese puesto, salvo los que tengan un monto especial propio."
+      />
+
+      <div className="rounded-md border-2 overflow-hidden mb-6" style={{ borderColor: LINE, background: "#fff" }}>
+        {puestos.map((p, i) => (
+          <div key={p.id} className="px-4 sm:px-5 py-4" style={{ borderTop: i === 0 ? "none" : `1px solid ${LINE}` }}>
+            {editandoId === p.id ? (
+              <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+                <input value={nombreEdit} onChange={(e) => setNombreEdit(e.target.value)} style={{ ...inputStyle, maxWidth: 220 }} />
+                <input type="number" min="0" step="0.01" value={tarifaEdit} onChange={(e) => setTarifaEdit(e.target.value)} style={{ ...inputStyle, maxWidth: 160 }} />
+                <div className="flex gap-2 shrink-0">
+                  <button onClick={() => guardarEdicion(p.id)} disabled={guardando} className="p-2 rounded-sm disabled:opacity-60" style={{ background: INK }}>
+                    {guardando ? <Loader2 size={14} className="animate-spin" style={{ color: "#fff" }} /> : <Check size={14} style={{ color: "#fff" }} />}
+                  </button>
+                  <button onClick={() => setEditandoId(null)} className="p-2 rounded-sm" style={{ background: PAPER }}>
+                    <X size={14} style={{ color: GRAY }} />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold text-sm" style={{ color: INK }}>{p.nombre}</p>
+                  <p className="text-xs mt-0.5" style={{ color: GRAY }}>{soles(p.tarifa_semanal)} / semana (6 días)</p>
+                </div>
+                <button onClick={() => empezarEdicion(p)} className="p-1.5 rounded-sm shrink-0" style={{ background: PAPER }}>
+                  <Pencil size={13} />
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+        {puestos.length === 0 && (
+          <p className="px-5 py-8 text-center text-sm" style={{ color: GRAY }}>Aún no hay puestos registrados.</p>
+        )}
+      </div>
+
+      {error && (
+        <p className="mb-4 text-xs font-semibold flex items-center gap-1.5" style={{ color: RED }}>
+          <AlertTriangle size={14} /> {error}
+        </p>
+      )}
+
+      {!creando ? (
+        <button
+          onClick={() => setCreando(true)}
+          className="px-4 py-2.5 rounded-sm font-bold text-sm flex items-center gap-2"
+          style={{ background: INK, color: "#fff" }}
+        >
+          <Plus size={15} /> Nuevo puesto de trabajo
+        </button>
+      ) : (
+        <div className="max-w-md">
+          <NuevoPuestoInline
+            onCancel={() => setCreando(false)}
+            onCreado={() => setCreando(false)}
+            onCrearPuesto={onCrearPuesto}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------
    REPORTE
 --------------------------------------------------------- */
 function Reporte({ token, onRefresh }) {
@@ -786,6 +1086,8 @@ function Reporte({ token, onRefresh }) {
 
   useEffect(() => { calcular(); /* eslint-disable-next-line */ }, []);
 
+  const [exportando, setExportando] = useState(false);
+
   const verHistorial = async () => {
     setShowHistorial(true);
     if (historial) return;
@@ -793,6 +1095,22 @@ function Reporte({ token, onRefresh }) {
       setHistorial(await getHistorial(token));
     } catch (err) {
       setError(err.message || "No se pudo cargar el historial.");
+    }
+  };
+
+  // Descarga un .xlsx con dos hojas: trabajadores actuales + historial de pagos.
+  // Si el historial aún no se cargó en esta vista, lo trae antes de exportar.
+  const descargarExcel = async () => {
+    setExportando(true);
+    setError("");
+    try {
+      const datosHistorial = historial ?? (await getHistorial(token));
+      if (!historial) setHistorial(datosHistorial);
+      exportarPlanillaExcel(reporte.trabajadores, datosHistorial);
+    } catch (err) {
+      setError(err.message || "No se pudo generar el Excel.");
+    } finally {
+      setExportando(false);
     }
   };
 
@@ -860,9 +1178,12 @@ function Reporte({ token, onRefresh }) {
         <p className="text-xs" style={{ color: GRAY }}>
           Los datos vienen de la base de datos real; cada vez que abres esta pantalla se guarda un nuevo registro en el historial.
         </p>
-        <div className="flex gap-2 shrink-0">
+        <div className="flex gap-2 shrink-0 flex-wrap">
           <button onClick={verHistorial} className="flex items-center gap-1.5 px-3 py-1.5 rounded-sm text-xs font-bold" style={{ background: "#fff", border: `2px solid ${LINE}`, color: INK_SOFT }}>
             Ver historial
+          </button>
+          <button onClick={descargarExcel} disabled={exportando} className="flex items-center gap-1.5 px-3 py-1.5 rounded-sm text-xs font-bold disabled:opacity-60" style={{ background: "#fff", border: `2px solid ${LINE}`, color: INK_SOFT }}>
+            {exportando ? <Loader2 size={13} className="animate-spin" /> : <FileDown size={13} />} Descargar Excel
           </button>
           <button onClick={() => { calcular(); onRefresh?.(); }} className="flex items-center gap-1.5 px-3 py-1.5 rounded-sm text-xs font-bold" style={{ background: INK, color: "#fff" }}>
             <RotateCcw size={13} /> Recalcular
@@ -872,7 +1193,12 @@ function Reporte({ token, onRefresh }) {
 
       {showHistorial && (
         <div className="mt-4 rounded-md border-2 p-4" style={{ borderColor: LINE, background: "#fff" }}>
-          <p className="font-bold text-sm mb-3" style={{ color: INK }}>Historial de pagos (últimos registros guardados)</p>
+          <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+            <p className="font-bold text-sm" style={{ color: INK }}>Historial de pagos (últimos registros guardados)</p>
+            <button onClick={descargarExcel} disabled={exportando} className="flex items-center gap-1.5 px-3 py-1.5 rounded-sm text-xs font-bold disabled:opacity-60" style={{ background: PAPER, color: INK_SOFT }}>
+              {exportando ? <Loader2 size={13} className="animate-spin" /> : <FileDown size={13} />} Descargar Excel
+            </button>
+          </div>
           {!historial ? (
             <Loader2 size={16} className="animate-spin" style={{ color: GRAY }} />
           ) : (
@@ -900,6 +1226,7 @@ export default function App() {
   const [usuario, setUsuario] = useState(() => localStorage.getItem("ts_usuario") || "");
   const [view, setView] = useState("dashboard");
   const [workers, setWorkers] = useState([]);
+  const [puestos, setPuestos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -918,13 +1245,14 @@ export default function App() {
     setWorkers([]);
   };
 
-  // Cargar trabajadores reales desde el backend al iniciar sesión
+  // Cargar trabajadores y puestos reales desde el backend al iniciar sesión
   const cargarTrabajadores = async () => {
     setLoading(true);
     setLoadError("");
     try {
-      const data = await getTrabajadores(token);
+      const [data, listaPuestos] = await Promise.all([getTrabajadores(token), getPuestos(token)]);
       setWorkers(data);
+      setPuestos(listaPuestos);
     } catch (err) {
       if (err.message?.includes("401") || err.message?.includes("No autenticado")) {
         handleLogout(); // token expirado o inválido: vuelve al login
@@ -971,6 +1299,29 @@ export default function App() {
     }
   };
 
+  // Crea un puesto de trabajo nuevo (ej. "Pintor"). Se llama tanto desde el
+  // formulario de registro como desde la pantalla de gestión de puestos.
+  // Devuelve el puesto creado (o lanza el error para que el formulario lo muestre).
+  const addPuesto = async (datos) => {
+    const nuevo = await crearPuesto(token, datos);
+    setPuestos((prev) => [...prev, nuevo].sort((a, b) => a.nombre.localeCompare(b.nombre)));
+    return nuevo;
+  };
+
+  // Edita el nombre y/o la tarifa semanal de un puesto existente.
+  const editPuesto = async (id, datos) => {
+    const actualizado = await editarPuesto(token, id, datos);
+    setPuestos((prev) => prev.map((p) => (p.id === actualizado.id ? actualizado : p)).sort((a, b) => a.nombre.localeCompare(b.nombre)));
+    // Refresca a los trabajadores (sin mostrar el spinner de pantalla completa)
+    // para que sus pagos reflejen la nueva tarifa de inmediato.
+    try {
+      const data = await getTrabajadores(token);
+      setWorkers(data);
+    } catch {
+      /* si falla, los datos se refrescarán en la próxima navegación */
+    }
+  };
+
   if (!token) return <Login onEnter={handleLogin} />;
 
   if (loading) {
@@ -1006,9 +1357,10 @@ export default function App() {
           <AlertTriangle size={14} /> {saveError}
         </div>
       )}
-      {view === "dashboard" && <Dashboard workers={workers} setView={setView} />}
-      {view === "registro" && <Registro onSave={addWorker} />}
-      {view === "listado" && <Listado workers={workers} onDelete={deleteWorker} onEdit={editWorker} />}
+      {view === "dashboard" && <Dashboard workers={workers} puestos={puestos} setView={setView} />}
+      {view === "registro" && <Registro onSave={addWorker} puestos={puestos} onCrearPuesto={addPuesto} />}
+      {view === "listado" && <Listado workers={workers} puestos={puestos} onDelete={deleteWorker} onEdit={editWorker} onCrearPuesto={addPuesto} />}
+      {view === "puestos" && <Puestos puestos={puestos} onCrearPuesto={addPuesto} onEditarPuesto={editPuesto} />}
       {view === "planilla" && <Planilla workers={workers} />}
       {view === "reporte" && <Reporte token={token} onRefresh={cargarTrabajadores} />}
     </Shell>
